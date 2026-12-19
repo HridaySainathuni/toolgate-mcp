@@ -6,9 +6,12 @@ how agents break when tools misbehave.
 
 ## Status
 
-Design phase. The architecture and measurement plan are in
-[DESIGN.md](DESIGN.md). No proxy code yet; the numbers below are
-targets, not results.
+Milestone 2 in progress. The architecture and measurement plan are
+in [DESIGN.md](DESIGN.md). Slice 1 is a stdio proxy skeleton: raw
+JSON-RPC forwarding, one OpenTelemetry span per tool call, and
+structured logging to stderr. Run it with
+`toolgate serve -- <upstream MCP server command>`. The numbers
+below are targets, not results.
 
 ## Problem
 

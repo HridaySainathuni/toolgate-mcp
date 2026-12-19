@@ -35,7 +35,7 @@ move mid-build; bumping one is a DECISIONS.md entry with a reason.
 | --- | --- | --- |
 | MCP specification | `2026-07-28` (primary) | Latest dated revision in `modelcontextprotocol/modelcontextprotocol` under `docs/specification/`; `2025-11-25` and earlier are the handshake-based revisions |
 | MCP Go SDK | `github.com/modelcontextprotocol/go-sdk v1.9.1` | Latest release, 2026-12-07. Its README compatibility table: v1.7.0+ supports spec `2026-07-28`, `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` |
-| Go toolchain | `go 1.25.0` floor in `go.mod` | The go-sdk v1.9.1 `go.mod` requires Go 1.25.0. CI builds with the current stable Go; the floor is what the code may rely on |
+| Go toolchain | `go 1.26.0` floor in `go.mod` | Raised from 1.25.0 on 2026-12-19: the pinned OTel v1.48.0 modules require Go 1.26.0 (see DECISIONS.md). CI builds with the current stable Go; the floor is what the code may rely on |
 | OpenTelemetry Go | `go.opentelemetry.io/otel v1.48.0` | Latest module version on the Go module proxy, 2026-12-03 |
 | SQLite driver | `modernc.org/sqlite v1.64.0` | Latest module version on the Go module proxy, 2026-12-01. Pure Go, so the proxy stays a single static binary with no cgo |
 | YAML | `go.yaml.in/yaml/v3 v3.0.6` | Latest module version on the Go module proxy, 2026-10-13; the same YAML line the Go SDK itself depends on |
@@ -51,10 +51,9 @@ revision cannot measure the agents that exist. The pin governs
 what ToolGate implements and tests first; acceptance governs what
 it forwards unchanged.
 
-Local toolchain note: the development VM currently has Go 1.23.4,
-below the 1.25.0 floor. Milestone 2 needs a Go upgrade there (or
-CI-only builds) before the SDK dependency can be added. This is
-an open question in the Milestone 1 PR, not a silent assumption.
+Local toolchain note: the development VM has Go 1.27.5, above the
+1.26.0 floor. An older Go 1.23.4 install also exists there and
+cannot build this module; do not use it for this repo.
 
 ## Architecture
 
