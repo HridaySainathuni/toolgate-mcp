@@ -6,12 +6,21 @@ how agents break when tools misbehave.
 
 ## Status
 
-Milestone 2 in progress. The architecture and measurement plan are
-in [DESIGN.md](DESIGN.md). Slice 1 is a stdio proxy skeleton: raw
-JSON-RPC forwarding, one OpenTelemetry span per tool call, and
-structured logging to stderr. Run it with
-`toolgate serve -- <upstream MCP server command>`. The numbers
-below are targets, not results.
+Milestone 2 in progress (draft PR), with the Milestone 4
+record/replay slice built on top of it. The architecture and
+measurement plan are in [DESIGN.md](DESIGN.md). The proxy skeleton
+does raw JSON-RPC forwarding over stdio, one OpenTelemetry span
+per tool call, and structured logging to stderr. Run it with
+`toolgate serve -- <upstream MCP server command>`.
+
+Record/replay: `toolgate serve --record-db run.db -- <upstream>`
+forwards and stores every request/response in SQLite (WAL,
+canonical request hash ignoring id and trace context).
+`toolgate serve --replay-db run.db` answers from the recording
+without calling upstream; a request with no recording is a hard
+JSON-RPC error naming the method, tool, and hash, never a silent
+live call. Repeated identical requests replay their recordings in
+order. The numbers below are targets, not results.
 
 ## Problem
 
