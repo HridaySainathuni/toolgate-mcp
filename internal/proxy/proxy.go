@@ -15,7 +15,29 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/HridaySainathuni/toolgate-mcp/internal/store"
 )
+
+// Mode selects the record/replay stage. Off is a pass-through.
+type Mode int
+
+const (
+	Off Mode = iota
+	Record
+	Replay
+)
+
+func (m Mode) String() string {
+	switch m {
+	case Record:
+		return "record"
+	case Replay:
+		return "replay"
+	default:
+		return "off"
+	}
+}
 
 // DefaultMaxMessageBytes caps one newline-delimited message in each
 // direction. DESIGN.md sets 4 MiB for requests; the skeleton applies
@@ -35,6 +57,11 @@ type Proxy struct {
 	Tracer          trace.Tracer
 	Logger          *slog.Logger
 	MaxMessageBytes int
+	// Mode and Store wire the record/replay stage. Record forwards
+	// and stores; Replay answers from the store and never writes
+	// upstream, and a miss is a hard JSON-RPC error (DESIGN.md).
+	Mode  Mode
+	Store *store.Store
 }
 
 func New() *Proxy {
@@ -49,6 +76,7 @@ type pendingCall struct {
 	span   trace.Span
 	method string
 	tool   string
+	hash   string
 	start  time.Time
 }
 
@@ -62,6 +90,10 @@ type session struct {
 
 	mu      sync.Mutex
 	pending map[string]*pendingCall
+	// replaySeen counts replayed occurrences per request hash so
+	// repeated identical requests replay recordings in order.
+	replaySeen map[string]int
+	replayMiss int
 }
 
 // Serve pumps messages in both directions until the client closes
@@ -87,6 +119,7 @@ func (p *Proxy) Serve(ctx context.Context, clientIn io.Reader, clientOut io.Writ
 		clientOut:   clientOut,
 		upstreamOut: upstreamOut,
 		pending:     make(map[string]*pendingCall),
+		replaySeen:  make(map[string]int),
 	}
 
 	errc := make(chan error, 2)
@@ -130,11 +163,40 @@ func (s *session) pumpClient(ctx context.Context, in io.Reader) error {
 
 		if env.isRequest() {
 			_, span := s.startSpan(ctx, env)
+			hash := ""
+			if s.p.Mode != Off && s.p.Store != nil {
+				h, herr := store.HashRequest(env.Method, env.Params)
+				if herr != nil {
+					span.RecordError(herr)
+					span.SetStatus(codes.Error, "record/replay hash failed")
+					span.End()
+					if werr := s.writeClient(errorResponse(env.ID, -32602, "record/replay: cannot hash request params")); werr != nil {
+						return werr
+					}
+					continue
+				}
+				hash = h
+			}
+			if s.p.Mode == Replay && s.p.Store != nil {
+				if err := s.replay(ctx, env, span, hash); err != nil {
+					return err
+				}
+				continue
+			}
+			if s.p.Mode == Record && s.p.Store != nil {
+				if err := s.p.Store.Record(ctx, store.Entry{
+					Direction: store.Request, Method: env.Method,
+					ToolName: env.toolName(), RequestHash: hash, Body: line,
+				}); err != nil {
+					s.p.Logger.Warn("record request failed", "error", err.Error())
+				}
+			}
 			s.mu.Lock()
 			s.pending[idKey(env.ID)] = &pendingCall{
 				span:   span,
 				method: env.Method,
 				tool:   env.toolName(),
+				hash:   hash,
 				start:  time.Now(),
 			}
 			s.mu.Unlock()
@@ -203,6 +265,16 @@ func (s *session) pumpUpstream(ctx context.Context, in io.Reader) error {
 
 		if env.isResponse() {
 			if pc := s.takePending(env.ID); pc != nil {
+				if s.p.Mode == Record && s.p.Store != nil && pc.hash != "" {
+					latency := float64(time.Since(pc.start).Microseconds()) / 1000.0
+					if err := s.p.Store.Record(ctx, store.Entry{
+						Direction: store.Response, Method: pc.method,
+						ToolName: pc.tool, RequestHash: pc.hash, Body: line,
+						LatencyMS: &latency,
+					}); err != nil {
+						s.p.Logger.Warn("record response failed", "error", err.Error())
+					}
+				}
 				s.finishCall(pc, env)
 			}
 		}
@@ -218,6 +290,61 @@ func (s *session) pumpUpstream(ctx context.Context, in io.Reader) error {
 	}
 	s.failPending(ErrUpstreamClosed)
 	return ErrUpstreamClosed
+}
+
+// replay answers one request from the store. It never writes
+// upstream. A miss returns a clear JSON-RPC error naming method,
+// tool, and hash (never argument values) and counts in the log.
+func (s *session) replay(ctx context.Context, env *envelope, span trace.Span, hash string) error {
+	start := time.Now()
+	s.mu.Lock()
+	occurrence := s.replaySeen[hash]
+	s.replaySeen[hash]++
+	s.mu.Unlock()
+
+	body, err := s.p.Store.LookupResponse(ctx, hash, occurrence)
+	if err != nil {
+		s.mu.Lock()
+		s.replayMiss++
+		misses := s.replayMiss
+		s.mu.Unlock()
+		msg := store.DescribeMiss(env.Method, env.toolName(), hash, occurrence)
+		span.SetAttributes(attribute.Bool("toolgate.replay.hit", false))
+		span.SetStatus(codes.Error, msg)
+		span.End()
+		s.p.Logger.Warn("toolgate replay miss",
+			"method", env.Method, "tool", env.toolName(),
+			"hash", hash, "occurrence", occurrence, "misses", misses)
+		return s.writeClient(errorResponse(env.ID, -32001, msg))
+	}
+	// Recorded bytes carry the original id; answer under the
+	// current request id, everything else byte-identical.
+	out, err := rewriteID(body, env.ID)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "recorded response is malformed")
+		span.End()
+		return s.writeClient(errorResponse(env.ID, -32001,
+			"replay: recorded response for hash "+hash+" is malformed; upstream was not called"))
+	}
+	span.SetAttributes(attribute.Bool("toolgate.replay.hit", true))
+	span.End()
+	s.logCall(env.Method, env.toolName(), time.Since(start), nil)
+	return s.writeClient(out)
+}
+
+// rewriteID replaces the id field of a recorded response, keeping
+// every other field's raw bytes.
+func rewriteID(body []byte, id json.RawMessage) ([]byte, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return nil, err
+	}
+	if string(fields["id"]) == string(id) {
+		return body, nil // byte-identical replay
+	}
+	fields["id"] = id
+	return json.Marshal(fields)
 }
 
 func (s *session) startSpan(ctx context.Context, env *envelope) (context.Context, trace.Span) {
