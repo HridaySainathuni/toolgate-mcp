@@ -39,9 +39,15 @@ def wilson_interval(successes: int, n: int, z: float = Z_95) -> tuple[float, flo
     denominator = 1.0 + z2 / n
     center = (p + z2 / (2 * n)) / denominator
     half = z * math.sqrt(p * (1.0 - p) / n + z2 / (4 * n * n)) / denominator
-    # Clamp only against floating-point dust at the boundaries; the
-    # exact interval is already inside [0, 1].
-    return (max(0.0, center - half), min(1.0, center + half))
+    low = max(0.0, center - half)
+    high = min(1.0, center + half)
+    # At the extremes the exact bound is 0 or 1; snap it so float
+    # dust never reports 0.999... for a perfect cell.
+    if successes == 0:
+        low = 0.0
+    if successes == n:
+        high = 1.0
+    return (low, high)
 
 
 @dataclass(frozen=True)
