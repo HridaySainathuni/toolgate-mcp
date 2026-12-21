@@ -2,6 +2,25 @@
 
 A log of design decisions for ToolGate. Newest first.
 
+## 2026-12-20: Record/replay occurrence order and hard miss
+
+- Choice: replay looks up responses by canonical request hash and
+  consumes repeated identical requests in recording order
+  (occurrence 0, 1, ...). Asking past the last recording is a
+  miss. A miss returns JSON-RPC error -32001 naming method, tool,
+  hash, and occurrence, with no argument values, and never calls
+  upstream. Recorded responses replay byte-identical when the id
+  matches; a different id rewrites only the id field.
+- Why: DESIGN.md already fixed hard-miss semantics. Occurrence
+  order keeps stateful tools (same call, changing answer)
+  reproducible instead of always returning the first recording.
+- Tradeoff accepted: replay must issue calls in the recorded
+  order per hash. Out-of-order identical calls get each other's
+  answers, which the hash alone cannot distinguish. Redaction
+  before storage waits for the Milestone 3 policy engine; until
+  then recordings hold exact bytes, so record only traffic that
+  is safe to store.
+
 ## 2026-12-19: Go floor rises to 1.26.0 for pinned OTel
 
 - Choice: `go.mod` declares `go 1.26.0`, above the 1.25.0 floor in

@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/HridaySainathuni/toolgate-mcp/internal/proxy"
+	"github.com/HridaySainathuni/toolgate-mcp/internal/store"
 )
 
 // Pinned in DESIGN.md. Bump only with a DECISIONS.md entry.
@@ -51,7 +53,8 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage:")
-	fmt.Fprintln(os.Stderr, "  toolgate serve -- <upstream command> [args...]")
+	fmt.Fprintln(os.Stderr, "  toolgate serve [--record-db f.db | --replay-db f.db] [--run-id id] -- <upstream command> [args...]")
+	fmt.Fprintln(os.Stderr, "  toolgate serve --replay-db f.db   (no upstream; answers from the recording)")
 	fmt.Fprintln(os.Stderr, "  toolgate version")
 }
 
@@ -59,12 +62,58 @@ func usage() {
 // between this process's stdin/stdout and the child's. All logging
 // goes to stderr; stdout carries only MCP messages.
 func serve(logger *slog.Logger, args []string) error {
-	if len(args) > 0 && args[0] == "--" {
-		args = args[1:]
+	mode := proxy.Off
+	dbPath, runID := "", ""
+	for len(args) > 0 {
+		switch args[0] {
+		case "--record-db", "--replay-db", "--run-id":
+			if len(args) < 2 {
+				return fmt.Errorf("serve: %s needs a value", args[0])
+			}
+			switch args[0] {
+			case "--record-db":
+				mode, dbPath = proxy.Record, args[1]
+			case "--replay-db":
+				mode, dbPath = proxy.Replay, args[1]
+			case "--run-id":
+				runID = args[1]
+			}
+			args = args[2:]
+		case "--":
+			args = args[1:]
+			goto flagsDone
+		default:
+			goto flagsDone
+		}
 	}
-	if len(args) == 0 {
+flagsDone:
+	var st *store.Store
+	if mode != proxy.Off {
+		var err error
+		st, err = store.Open(dbPath, runID)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = st.Close() }()
+	}
+	if len(args) == 0 && mode != proxy.Replay {
 		usage()
 		return errors.New("serve: missing upstream command")
+	}
+	if mode == proxy.Replay && len(args) == 0 {
+		// No upstream process: replay answers from the store and
+		// never writes upstream. Block the upstream pump on a
+		// pipe that stays open until the client closes.
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		p := proxy.New()
+		p.Logger = logger
+		p.Mode = mode
+		p.Store = st
+		upstreamR, upstreamW := io.Pipe()
+		defer func() { _ = upstreamW.Close() }()
+		logger.Info("toolgate replaying", "db", dbPath)
+		return p.Serve(ctx, os.Stdin, os.Stdout, upstreamR, io.Discard)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -89,6 +138,8 @@ func serve(logger *slog.Logger, args []string) error {
 
 	p := proxy.New()
 	p.Logger = logger
+	p.Mode = mode
+	p.Store = st
 	serveErr := p.Serve(ctx, os.Stdin, os.Stdout, upstreamIn, upstreamOut)
 
 	// Downstream is done or the upstream died: close the child's
