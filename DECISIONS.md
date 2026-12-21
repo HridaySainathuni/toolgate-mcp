@@ -33,6 +33,23 @@ A log of design decisions for ToolGate. Newest first.
 - Tradeoff accepted: contributors need Go 1.26 or newer. CI should
   build with current stable Go, as DESIGN.md already planned.
 
+## 2026-12-19: Benchmark harness is stdlib-only Python, suites are JSON
+
+- Choice: the benchmark harness (`bench/harness/`) uses only the
+  Python standard library, tests run on `unittest`, and task suites
+  are versioned JSON files with strict validation (unknown keys
+  rejected), not YAML.
+- Why: the harness must run offline against recorded and fake agent
+  setups with nothing installed and no API spend. JSON needs no
+  dependency; strict validation catches suite typos at load time
+  instead of silently scoring a task zero. Every results file
+  records the suite's SHA-256 digest, so a number ties to the exact
+  tasks that produced it.
+- Tradeoff accepted: JSON is less pleasant to hand-write than YAML
+  for 50 tasks. The sample suite is the template; if authoring
+  pain shows up, a generator can emit the JSON without changing
+  the format.
+
 ## 2026-12-17: Pin MCP spec 2026-07-28 and Go SDK v1.9.1
 
 - Choice: primary spec pin is `2026-07-28`, the latest dated
