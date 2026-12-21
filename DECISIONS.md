@@ -2,6 +2,37 @@
 
 A log of design decisions for ToolGate. Newest first.
 
+## 2026-12-20: Record/replay occurrence order and hard miss
+
+- Choice: replay looks up responses by canonical request hash and
+  consumes repeated identical requests in recording order
+  (occurrence 0, 1, ...). Asking past the last recording is a
+  miss. A miss returns JSON-RPC error -32001 naming method, tool,
+  hash, and occurrence, with no argument values, and never calls
+  upstream. Recorded responses replay byte-identical when the id
+  matches; a different id rewrites only the id field.
+- Why: DESIGN.md already fixed hard-miss semantics. Occurrence
+  order keeps stateful tools (same call, changing answer)
+  reproducible instead of always returning the first recording.
+- Tradeoff accepted: replay must issue calls in the recorded
+  order per hash. Out-of-order identical calls get each other's
+  answers, which the hash alone cannot distinguish. Redaction
+  before storage waits for the Milestone 3 policy engine; until
+  then recordings hold exact bytes, so record only traffic that
+  is safe to store.
+
+## 2026-12-19: Go floor rises to 1.26.0 for pinned OTel
+
+- Choice: `go.mod` declares `go 1.26.0`, above the 1.25.0 floor in
+  the Milestone 1 pin table.
+- Why: the pinned OpenTelemetry Go v1.48.0 modules declare
+  `go 1.26.0` in their own go.mod files, so a 1.25.0 floor cannot
+  build against the pin. The pin itself does not move. The local
+  toolchain is Go 1.27.5, which satisfies the new floor; the older
+  Go 1.23.4 install does not and is not used for this repo.
+- Tradeoff accepted: contributors need Go 1.26 or newer. CI should
+  build with current stable Go, as DESIGN.md already planned.
+
 ## 2026-12-19: Benchmark harness is stdlib-only Python, suites are JSON
 
 - Choice: the benchmark harness (`bench/harness/`) uses only the
