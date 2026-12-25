@@ -1,0 +1,12 @@
+{
+  "faults": [
+    {
+      "max_ms": 500,
+      "min_ms": 100,
+      "mode": "latency",
+      "probability": 0.5,
+      "tool": "*"
+    }
+  ],
+  "seed": 42
+}

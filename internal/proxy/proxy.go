@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/HridaySainathuni/toolgate-mcp/internal/fault"
 	"github.com/HridaySainathuni/toolgate-mcp/internal/store"
 )
 
@@ -62,6 +64,12 @@ type Proxy struct {
 	// upstream, and a miss is a hard JSON-RPC error (DESIGN.md).
 	Mode  Mode
 	Store *store.Store
+	// Faults wires the fault-injection stage. Nil is a
+	// pass-through. Decisions are drawn at request time (issue
+	// order) and applied to the response; the record store keeps
+	// the original upstream bytes plus the fault mode, so replay
+	// with the same config reproduces the fault.
+	Faults *fault.Injector
 }
 
 func New() *Proxy {
@@ -78,6 +86,7 @@ type pendingCall struct {
 	tool   string
 	hash   string
 	start  time.Time
+	faults []fault.Decision
 }
 
 type session struct {
@@ -177,8 +186,12 @@ func (s *session) pumpClient(ctx context.Context, in io.Reader) error {
 				}
 				hash = h
 			}
+			var decisions []fault.Decision
+			if s.p.Faults != nil {
+				decisions = s.p.Faults.Decide(env.Method, env.toolName())
+			}
 			if s.p.Mode == Replay && s.p.Store != nil {
-				if err := s.replay(ctx, env, span, hash); err != nil {
+				if err := s.replay(ctx, env, span, hash, decisions); err != nil {
 					return err
 				}
 				continue
@@ -198,6 +211,7 @@ func (s *session) pumpClient(ctx context.Context, in io.Reader) error {
 				tool:   env.toolName(),
 				hash:   hash,
 				start:  time.Now(),
+				faults: decisions,
 			}
 			s.mu.Unlock()
 			if err := s.writeUpstream(line); err != nil {
@@ -265,17 +279,31 @@ func (s *session) pumpUpstream(ctx context.Context, in io.Reader) error {
 
 		if env.isResponse() {
 			if pc := s.takePending(env.ID); pc != nil {
+				// Record the original upstream bytes plus the
+				// fault mode, before any fault rewrites them:
+				// replay shows what the agent never saw, and
+				// re-applying the same config reproduces it.
 				if s.p.Mode == Record && s.p.Store != nil && pc.hash != "" {
 					latency := float64(time.Since(pc.start).Microseconds()) / 1000.0
 					if err := s.p.Store.Record(ctx, store.Entry{
 						Direction: store.Response, Method: pc.method,
 						ToolName: pc.tool, RequestHash: pc.hash, Body: line,
-						LatencyMS: &latency,
+						Fault: faultModes(pc.faults), LatencyMS: &latency,
 					}); err != nil {
 						s.p.Logger.Warn("record response failed", "error", err.Error())
 					}
 				}
-				s.finishCall(pc, env)
+				out, drop, err := s.applyFaults(ctx, pc, env, line)
+				if err != nil {
+					return err
+				}
+				if drop {
+					continue
+				}
+				if werr := s.writeClient(out); werr != nil {
+					return fmt.Errorf("proxy: write to client: %w", werr)
+				}
+				continue
 			}
 		}
 		// Server-initiated requests and notifications are
@@ -292,10 +320,65 @@ func (s *session) pumpUpstream(ctx context.Context, in io.Reader) error {
 	return ErrUpstreamClosed
 }
 
+func faultModes(decisions []fault.Decision) string {
+	modes := make([]string, len(decisions))
+	for i, d := range decisions {
+		modes[i] = d.Mode
+	}
+	return strings.Join(modes, ",")
+}
+
+// applyFaults runs the fault stage on one response: transform,
+// wait out latency/timeout holds, annotate the span, and finish
+// the call. It returns the bytes for the client, or drop=true for
+// a timeout fault (send nothing). With no decisions it is the
+// plain pass-through finish. The wait is inline, so a latency or
+// timeout fault head-of-line blocks later upstream messages on
+// this stdio stream; benchmark clients are sequential per proxy.
+func (s *session) applyFaults(ctx context.Context, pc *pendingCall, env *envelope, line []byte) (out []byte, drop bool, err error) {
+	if len(pc.faults) == 0 {
+		s.finishCall(pc, env)
+		return line, false, nil
+	}
+	res := fault.Apply(pc.faults, env.ID, line)
+	if res.Wait > 0 {
+		timer := time.NewTimer(res.Wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			pc.span.SetAttributes(attribute.String("toolgate.fault.mode", res.Modes()))
+			pc.span.RecordError(ctx.Err())
+			pc.span.End()
+			return nil, true, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	pc.span.SetAttributes(
+		attribute.String("toolgate.fault.mode", res.Modes()),
+		attribute.String("toolgate.fault.detail", res.Details()),
+		attribute.Float64("toolgate.fault.wait_ms", float64(res.Wait.Microseconds())/1000.0),
+	)
+	s.p.Logger.Info("toolgate fault applied",
+		"method", pc.method, "tool", pc.tool,
+		"fault", res.Modes(), "detail", res.Details(), "dropped", res.Drop)
+	// Finish against the transformed envelope when it still
+	// parses (a 5xx fault is a JSON-RPC error); truncated JSON
+	// deliberately does not parse, so finish against the original
+	// and let the fault attributes carry what happened.
+	finishEnv := env
+	if !res.Drop {
+		if parsed, perr := parseEnvelope(res.Body); perr == nil {
+			finishEnv = parsed
+		}
+	}
+	s.finishCall(pc, finishEnv)
+	return res.Body, res.Drop, nil
+}
+
 // replay answers one request from the store. It never writes
 // upstream. A miss returns a clear JSON-RPC error naming method,
 // tool, and hash (never argument values) and counts in the log.
-func (s *session) replay(ctx context.Context, env *envelope, span trace.Span, hash string) error {
+func (s *session) replay(ctx context.Context, env *envelope, span trace.Span, hash string, decisions []fault.Decision) error {
 	start := time.Now()
 	s.mu.Lock()
 	occurrence := s.replaySeen[hash]
@@ -328,6 +411,25 @@ func (s *session) replay(ctx context.Context, env *envelope, span trace.Span, ha
 			"replay: recorded response for hash "+hash+" is malformed; upstream was not called"))
 	}
 	span.SetAttributes(attribute.Bool("toolgate.replay.hit", true))
+	if len(decisions) > 0 {
+		// The recording holds original upstream bytes, so the
+		// same fault config re-applies cleanly in replay. A
+		// replay miss above never gets a fault: faults do not
+		// apply to ToolGate's own error responses.
+		pc := &pendingCall{span: span, method: env.Method, tool: env.toolName(), hash: hash, start: start, faults: decisions}
+		respEnv, perr := parseEnvelope(out)
+		if perr != nil {
+			respEnv = env
+		}
+		faulted, drop, err := s.applyFaults(ctx, pc, respEnv, out)
+		if err != nil {
+			return err
+		}
+		if drop {
+			return nil
+		}
+		return s.writeClient(faulted)
+	}
 	span.End()
 	s.logCall(env.Method, env.toolName(), time.Since(start), nil)
 	return s.writeClient(out)
