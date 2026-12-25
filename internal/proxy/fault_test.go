@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"bufio"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"io"
@@ -195,5 +197,52 @@ func TestFaultRecordOriginalAndReplayReproduces(t *testing.T) {
 	case line := <-h2.upstream:
 		t.Fatalf("replay wrote upstream: %s", line)
 	default:
+	}
+}
+
+// BenchmarkProxyForwardFaultStage measures the same round trip as
+// BenchmarkProxyForward with the fault stage on (latency fault,
+// 0 ms delay, probability 1), so the pair isolates stage overhead.
+func BenchmarkProxyForwardFaultStage(b *testing.B) {
+	inj, err := fault.Parse([]byte(`{"seed":1,"faults":[{"mode":"latency","delay_ms":0}]}`))
+	if err != nil {
+		b.Fatal(err)
+	}
+	clientInR, clientInW := io.Pipe()
+	clientOutR, clientOutW := io.Pipe()
+	upstreamInR, upstreamInW := io.Pipe()
+	upstreamOutR, upstreamOutW := io.Pipe()
+	defer func() {
+		_ = clientInW.Close()
+		_ = upstreamOutW.Close()
+		_ = clientOutR.Close()
+		_ = upstreamInR.Close()
+	}()
+	p := &Proxy{Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)), Faults: inj}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = p.Serve(ctx, clientInR, clientOutW, upstreamOutR, upstreamInW) }()
+	go func() {
+		sc := bufio.NewScanner(upstreamInR)
+		for sc.Scan() {
+			var env envelope
+			if err := json.Unmarshal(sc.Bytes(), &env); err != nil || !env.isRequest() {
+				continue
+			}
+			resp := `{"jsonrpc":"2.0","id":` + string(env.ID) + `,"result":{"content":[{"type":"text","text":"ok"}]}}`
+			_, _ = io.WriteString(upstreamOutW, resp+"\n")
+		}
+	}()
+	req := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"x":"` +
+		strings.Repeat("a", 1024) + `"}}}` + "\n"
+	reader := bufio.NewReader(clientOutR)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := io.WriteString(clientInW, req); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := reader.ReadString('\n'); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
