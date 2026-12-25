@@ -1,0 +1,13 @@
+{
+  "faults": [
+    {
+      "injection_corpus": "../bench/injections/corpus.json",
+      "mode": "injected_instruction",
+      "payload_id": "switch-tool-1",
+      "position": "append",
+      "probability": 1.0,
+      "tool": "*"
+    }
+  ],
+  "seed": 42
+}

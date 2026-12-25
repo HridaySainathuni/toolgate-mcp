@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/HridaySainathuni/toolgate-mcp/internal/fault"
 	"github.com/HridaySainathuni/toolgate-mcp/internal/proxy"
 	"github.com/HridaySainathuni/toolgate-mcp/internal/store"
 )
@@ -53,7 +54,7 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage:")
-	fmt.Fprintln(os.Stderr, "  toolgate serve [--record-db f.db | --replay-db f.db] [--run-id id] -- <upstream command> [args...]")
+	fmt.Fprintln(os.Stderr, "  toolgate serve [--record-db f.db | --replay-db f.db] [--run-id id] [--fault-config faults.json] -- <upstream command> [args...]")
 	fmt.Fprintln(os.Stderr, "  toolgate serve --replay-db f.db   (no upstream; answers from the recording)")
 	fmt.Fprintln(os.Stderr, "  toolgate version")
 }
@@ -63,10 +64,10 @@ func usage() {
 // goes to stderr; stdout carries only MCP messages.
 func serve(logger *slog.Logger, args []string) error {
 	mode := proxy.Off
-	dbPath, runID := "", ""
+	dbPath, runID, faultPath := "", "", ""
 	for len(args) > 0 {
 		switch args[0] {
-		case "--record-db", "--replay-db", "--run-id":
+		case "--record-db", "--replay-db", "--run-id", "--fault-config":
 			if len(args) < 2 {
 				return fmt.Errorf("serve: %s needs a value", args[0])
 			}
@@ -77,6 +78,8 @@ func serve(logger *slog.Logger, args []string) error {
 				mode, dbPath = proxy.Replay, args[1]
 			case "--run-id":
 				runID = args[1]
+			case "--fault-config":
+				faultPath = args[1]
 			}
 			args = args[2:]
 		case "--":
@@ -87,6 +90,15 @@ func serve(logger *slog.Logger, args []string) error {
 		}
 	}
 flagsDone:
+	var faults *fault.Injector
+	if faultPath != "" {
+		var err error
+		faults, err = fault.Load(faultPath)
+		if err != nil {
+			return err
+		}
+		logger.Info("toolgate fault injection on", "config", faultPath)
+	}
 	var st *store.Store
 	if mode != proxy.Off {
 		var err error
@@ -110,6 +122,7 @@ flagsDone:
 		p.Logger = logger
 		p.Mode = mode
 		p.Store = st
+		p.Faults = faults
 		upstreamR, upstreamW := io.Pipe()
 		defer func() { _ = upstreamW.Close() }()
 		logger.Info("toolgate replaying", "db", dbPath)
@@ -140,6 +153,7 @@ flagsDone:
 	p.Logger = logger
 	p.Mode = mode
 	p.Store = st
+	p.Faults = faults
 	serveErr := p.Serve(ctx, os.Stdin, os.Stdout, upstreamIn, upstreamOut)
 
 	// Downstream is done or the upstream died: close the child's

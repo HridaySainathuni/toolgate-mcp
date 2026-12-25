@@ -6,11 +6,13 @@ how agents break when tools misbehave.
 
 ## Status
 
-Milestone 2 in progress (draft PR), with the Milestone 4
-record/replay slice built on top of it. The architecture and
-measurement plan are in [DESIGN.md](DESIGN.md). The proxy skeleton
-does raw JSON-RPC forwarding over stdio, one OpenTelemetry span
-per tool call, and structured logging to stderr. Run it with
+Milestones 1, 2, and 4 are built: design doc, stdio proxy with
+tracing, record/replay, and fault injection. Policy/sanitizer
+(Milestone 3), the streamable HTTP transport, and the robustness
+benchmark (Milestone 5) are not built yet. The architecture and
+measurement plan are in [DESIGN.md](DESIGN.md). The proxy does raw
+JSON-RPC forwarding over stdio, one OpenTelemetry span per tool
+call, and structured logging to stderr. Run it with
 `toolgate serve -- <upstream MCP server command>`.
 
 Record/replay: `toolgate serve --record-db run.db -- <upstream>`
@@ -20,7 +22,23 @@ canonical request hash ignoring id and trace context).
 without calling upstream; a request with no recording is a hard
 JSON-RPC error naming the method, tool, and hash, never a silent
 live call. Repeated identical requests replay their recordings in
-order. The numbers below are targets, not results.
+order.
+
+Fault injection: `toolgate serve --fault-config faults.json -- <upstream>`
+applies the six DESIGN.md modes (latency, http_5xx, timeout,
+truncated_json, schema_drift, injected_instruction) from a strict
+JSON run config with a seed. Decisions are a deterministic function
+of seed, rule, tool name, and eligible-call index, so the same
+config over a replay reproduces the same faults. One fault per
+call unless the config sets `allow_combinations`. On stdio,
+http_5xx takes its JSON-RPC error form (code -32000); the HTTP
+form waits for the HTTP transport. Record mode stores the original
+upstream bytes plus the fault mode. Examples live in `examples/`,
+the injection payload corpus in `bench/injections/corpus.json`.
+The numbers below are targets, not results, except the in-process
+overhead samples in `bench/results/2026-12-25-proxy-overhead.json`
+(median 30.2 us/op fault stage off, 46.7 us/op with a 0 ms latency
+fault firing every call; pipe round trip, not the p99 target).
 
 ## Problem
 
