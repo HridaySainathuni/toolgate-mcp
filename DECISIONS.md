@@ -2,6 +2,33 @@
 
 A log of design decisions for ToolGate. Newest first.
 
+## 2026-12-25: Fault config is strict JSON, decisions hash the seed
+
+- Choice: fault injection is configured by a strict JSON file
+  (`--fault-config`, unknown keys rejected), not YAML. Each rule
+  has a tool selector (exact or trailing-`*` prefix glob) and a
+  probability (default 1). The decision for the Nth eligible call
+  is SHA-256 over seed, rule index, mode, tool name, and N, drawn
+  at request time in issue order. Counters advance for every
+  eligible rule even when an earlier rule wins, so toggling
+  `allow_combinations` does not reshuffle later draws. Record mode
+  stores original upstream bytes plus the fault mode; replay with
+  the same config re-applies the fault. Faults never apply to
+  ToolGate's own replay-miss errors.
+- Why: JSON needs no new dependency and matches the bench harness
+  suite discipline; the YAML pin in DESIGN.md is for the policy
+  file, which is a different milestone. Hashing beats a shared RNG
+  because the draw for a call does not depend on how many draws
+  earlier calls consumed, which is what makes replay reproduce a
+  recorded run exactly.
+- Tradeoff accepted: JSON is less pleasant to hand-write than
+  YAML, and the latency/timeout wait is inline on the stdio pump,
+  so a fault head-of-line blocks later upstream messages on that
+  stream. Benchmark clients are sequential per proxy; revisit if
+  the HTTP transport needs concurrent holds. On stdio, http_5xx
+  uses the JSON-RPC error form DESIGN.md specifies; the HTTP 500
+  form waits for the HTTP transport.
+
 ## 2026-12-20: Record/replay occurrence order and hard miss
 
 - Choice: replay looks up responses by canonical request hash and

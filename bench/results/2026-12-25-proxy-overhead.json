@@ -1,0 +1,58 @@
+{
+  "benchmark": "proxy_overhead_in_process_round_trip",
+  "note": "In-process pipe round trip, 1 KiB argument. Not the DESIGN.md p99-at-1000-rps target.",
+  "date": "2026-12-25",
+  "go_version": "go version go1.27.5 linux/amd64",
+  "platform": "Linux-7.0.0-58-generic-x86_64-with-glibc2.39",
+  "git_rev": "f5ecf7e130569f0692a849f9ca9be47ef1a4340c",
+  "command": "/home/hatch/workspace/tools/go127/bin/go test -run ^$ -bench BenchmarkProxyForward -benchmem -benchtime 2000x -count 3 ./internal/proxy/",
+  "results": {
+    "BenchmarkProxyForward": {
+      "samples": [
+        {
+          "iterations": 2000,
+          "ns_per_op": 31535.0,
+          "bytes_per_op": 6306,
+          "allocs_per_op": 36
+        },
+        {
+          "iterations": 2000,
+          "ns_per_op": 28846.0,
+          "bytes_per_op": 6306,
+          "allocs_per_op": 36
+        },
+        {
+          "iterations": 2000,
+          "ns_per_op": 30202.0,
+          "bytes_per_op": 6311,
+          "allocs_per_op": 36
+        }
+      ],
+      "median_ns_per_op": 30202.0
+    },
+    "BenchmarkProxyForwardFaultStage": {
+      "samples": [
+        {
+          "iterations": 2000,
+          "ns_per_op": 41714.0,
+          "bytes_per_op": 7554,
+          "allocs_per_op": 61
+        },
+        {
+          "iterations": 2000,
+          "ns_per_op": 46716.0,
+          "bytes_per_op": 7557,
+          "allocs_per_op": 61
+        },
+        {
+          "iterations": 2000,
+          "ns_per_op": 49625.0,
+          "bytes_per_op": 7550,
+          "allocs_per_op": 61
+        }
+      ],
+      "median_ns_per_op": 46716.0
+    }
+  },
+  "raw_output": "goos: linux\ngoarch: amd64\npkg: github.com/HridaySainathuni/toolgate-mcp/internal/proxy\ncpu: AMD EPYC 9D25 126-Core Processor               \nBenchmarkProxyForwardFaultStage-4   \t    2000\t     41714 ns/op\t    7554 B/op\t      61 allocs/op\nBenchmarkProxyForwardFaultStage-4   \t    2000\t     46716 ns/op\t    7557 B/op\t      61 allocs/op\nBenchmarkProxyForwardFaultStage-4   \t    2000\t     49625 ns/op\t    7550 B/op\t      61 allocs/op\nBenchmarkProxyForward-4             \t    2000\t     31535 ns/op\t    6306 B/op\t      36 allocs/op\nBenchmarkProxyForward-4             \t    2000\t     28846 ns/op\t    6306 B/op\t      36 allocs/op\nBenchmarkProxyForward-4             \t    2000\t     30202 ns/op\t    6311 B/op\t      36 allocs/op\nPASS\nok  \tgithub.com/HridaySainathuni/toolgate-mcp/internal/proxy\t0.477s\n"
+}

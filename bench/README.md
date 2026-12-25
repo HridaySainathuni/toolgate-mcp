@@ -42,3 +42,19 @@ python3 bench/score.py bench/results/2026-12-19-fake-harness-smoke.json
 Same suite, seed, and repetitions produce byte-identical results.
 Live agent setups land behind the DESIGN.md spend cap ($40 total,
 approval before spending); there is no flag here that can spend.
+
+## Proxy overhead
+
+`overhead.py` runs the in-process Go round-trip benchmarks
+(fault stage off, then on with a 0 ms latency fault) and writes
+raw samples plus medians as JSON:
+
+```sh
+python3 bench/overhead.py --go <go-1.26+ binary> \
+    --out bench/results/2026-12-25-proxy-overhead.json
+```
+
+2026-12-25 result: median 30.2 us/op off, 46.7 us/op fault stage
+on, 1 KiB argument over pipes. That is forwarding cost in-process,
+not the DESIGN.md p99-under-3-ms-at-1,000-rps target, which needs
+the HTTP transport and a load generator.
