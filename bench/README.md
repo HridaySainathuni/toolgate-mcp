@@ -58,3 +58,23 @@ python3 bench/overhead.py --go <go-1.26+ binary> \
 on, 1 KiB argument over pipes. That is forwarding cost in-process,
 not the DESIGN.md p99-under-3-ms-at-1,000-rps target, which needs
 the HTTP transport and a load generator.
+
+`overhead.sh` drives the Go load generator in `loadgen/`:
+pipelined `tools/call` (1 KiB arguments, 4 KiB result) at offered
+load levels, direct to a fixture upstream vs through the proxy
+(all stages off) to the same fixture, p50/p95/p99 per arm and
+proxy-minus-direct overhead, raw per-request latencies in the
+JSON output:
+
+```sh
+GO=<go-1.26+ binary> bench/overhead.sh \
+    bench/results/2026-12-25-proxy-overhead-load.json
+# RATES=100,1000 DURATION=10s bench/overhead.sh [output.json]
+```
+
+2026-12-25 result (3 s per arm per level, stdio pipes in-process):
+overhead p50 +0.056 to +0.093 ms and p99 +0.094 to +0.253 ms
+across 100-2,000 req/s offered, achieved rate matching offered,
+zero errors. Not the target measurement: that is 60 s sustained
+over streamable HTTP with proxy CPU/RSS, and waits for the HTTP
+transport. Harness tests: `go test ./bench/loadgen/`.

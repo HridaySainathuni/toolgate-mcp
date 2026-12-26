@@ -2,6 +2,25 @@
 
 A log of design decisions for ToolGate. Newest first.
 
+## 2026-12-25: Overhead measured on stdio now, target run waits for HTTP
+
+- Choice: `bench/overhead.sh` drives the Go load generator in
+  `bench/loadgen/` at offered rates (default 100/500/1,000/2,000
+  req/s, 3 s per arm), direct vs through-proxy to the same
+  fixture upstream over OS pipes, 1 KiB arguments and 4 KiB result
+  per DESIGN.md, raw per-request latencies in the JSON. Overhead
+  is a difference of percentiles between the separate arms.
+- Why: the DESIGN.md target run (1,000 req/s sustained 60 s over
+  streamable HTTP, plus proxy CPU/RSS) cannot run until the HTTP
+  transport exists, and an in-process run cannot split proxy CPU
+  from client/upstream CPU. The stdio numbers still bound the
+  forwarding cost the HTTP run will add transport cost on top of.
+- Tradeoff accepted: README reports target and measured side by
+  side with the conditions spelled out, and the target stays
+  labelled not yet measured. When HTTP lands, the same loadgen
+  gains a transport flag and the 60 s run replaces this as the
+  headline number; stage overhead (`--stages`) is still unbuilt.
+
 ## 2026-12-25: Fault config is strict JSON, decisions hash the seed
 
 - Choice: fault injection is configured by a strict JSON file
