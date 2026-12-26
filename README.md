@@ -35,10 +35,8 @@ http_5xx takes its JSON-RPC error form (code -32000); the HTTP
 form waits for the HTTP transport. Record mode stores the original
 upstream bytes plus the fault mode. Examples live in `examples/`,
 the injection payload corpus in `bench/injections/corpus.json`.
-The numbers below are targets, not results, except the in-process
-overhead samples in `bench/results/2026-12-25-proxy-overhead.json`
-(median 30.2 us/op fault stage off, 46.7 us/op with a 0 ms latency
-fault firing every call; pipe round trip, not the p99 target).
+The numbers below are targets, not results, except the overhead
+measurements in the next section.
 
 ## Problem
 
@@ -62,13 +60,49 @@ layer recovers.
 - Benchmark: 50 tasks through 3 agent setups, scored with Wilson
   intervals.
 
+## Proxy overhead: target vs measured
+
+Target (DESIGN.md, not yet measured under target conditions):
+p99 added latency under 3 ms at 1,000 requests/second sustained
+60 s over the streamable HTTP transport, 1 KiB arguments, 4 KiB
+result, plus proxy CPU/RSS. The HTTP transport is not built yet.
+
+Measured 2026-12-25 with `bench/overhead.sh` (Go load generator
+in `bench/loadgen/`), raw per-request latencies in
+`bench/results/2026-12-25-proxy-overhead-load.json`: in-process
+over OS pipes (stdio shape), pipelined `tools/call`, 1 KiB
+arguments, 4 KiB result, same fixture upstream in both arms, all
+proxy stages off, no OpenTelemetry provider configured (spans are
+no-ops), 3 s per arm per level after 200 warmup requests.
+Overhead is proxy minus direct per percentile (separate runs, not
+paired per request). Achieved rate matched offered rate at every
+level, with zero errors.
+
+| Offered | Direct p50/p99 | Proxy p50/p99 | Overhead p50 | Overhead p99 |
+| --- | --- | --- | --- | --- |
+| 100 req/s | 0.054 / 0.146 ms | 0.147 / 0.265 ms | +0.093 ms | +0.119 ms |
+| 500 req/s | 0.032 / 0.116 ms | 0.088 / 0.210 ms | +0.056 ms | +0.094 ms |
+| 1,000 req/s | 0.029 / 0.100 ms | 0.088 / 0.255 ms | +0.059 ms | +0.155 ms |
+| 2,000 req/s | 0.047 / 0.146 ms | 0.120 / 0.399 ms | +0.073 ms | +0.253 ms |
+
+So stdio forwarding adds roughly 0.06-0.09 ms at p50 and
+0.09-0.25 ms at p99 across these levels, well under the 3 ms
+target number, but this does not verify the target: different
+transport, 3 s instead of 60 s, in-process pipes instead of a
+separate proxy process, and no CPU/RSS split. Earlier in-process
+samples (`bench/results/2026-12-25-proxy-overhead.json`, via
+`bench/overhead.py`): median 30.2 us/op fault stage off, 46.7
+us/op with a 0 ms latency fault firing every call, sequential
+round trips.
+
 ## Targets (not results yet)
 
 - Task-success drop by fault type by agent, with Wilson intervals
 - Proxy overhead under 3 ms p99 at 1,000 requests/second
+  (target conditions above; stdio short-run numbers measured)
 - Prompt-injection success rate with and without the sanitizer
 
-Measurement scripts and raw results will live in `bench/`.
+Measurement scripts and raw results live in `bench/`.
 
 ## Milestones
 
