@@ -25,10 +25,11 @@ type rpcError struct {
 }
 
 // toolCallParams is the slice of tools/call params the proxy reads.
-// Arguments are deliberately not decoded: they are never logged and
-// never put on spans by default.
+// Arguments stay raw: the policy engine decodes them, and they are
+// never logged and never put on spans.
 type toolCallParams struct {
-	Name string `json:"name"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
 }
 
 // toolResult is the slice of a tools/call result the proxy reads.
@@ -72,6 +73,18 @@ func (e *envelope) toolName() string {
 		return ""
 	}
 	return p.Name
+}
+
+// toolArguments returns params.arguments for a tools/call, else nil.
+func (e *envelope) toolArguments() json.RawMessage {
+	if e.Method != "tools/call" || len(e.Params) == 0 {
+		return nil
+	}
+	var p toolCallParams
+	if err := json.Unmarshal(e.Params, &p); err != nil {
+		return nil
+	}
+	return p.Arguments
 }
 
 // resultIsError reports whether a response result carries
