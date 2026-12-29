@@ -6,10 +6,11 @@ how agents break when tools misbehave.
 
 ## Status
 
-Milestones 1, 2, and 4 are built: design doc, stdio proxy with
-tracing, record/replay, and fault injection. Policy/sanitizer
-(Milestone 3), the streamable HTTP transport, and the robustness
-benchmark (Milestone 5) are not built yet. The architecture and
+Milestones 1, 2, and 4 are built, plus the policy-engine half of
+Milestone 3: design doc, stdio proxy with tracing, record/replay,
+fault injection, and YAML/JSON policy. The output sanitizer
+(wrap/strip/cap), the streamable HTTP transport, and the
+robustness benchmark (Milestone 5) are not built yet. The architecture and
 measurement plan are in [DESIGN.md](DESIGN.md). The proxy does raw
 JSON-RPC forwarding over stdio, one OpenTelemetry span per tool
 call, and structured logging to stderr. Run it with
@@ -35,6 +36,29 @@ http_5xx takes its JSON-RPC error form (code -32000); the HTTP
 form waits for the HTTP transport. Record mode stores the original
 upstream bytes plus the fault mode. Examples live in `examples/`,
 the injection payload corpus in `bench/injections/corpus.json`.
+Policy: `toolgate serve --policy policy.yaml -- <upstream>`
+enforces one YAML or JSON policy file (strict: unknown keys
+rejected, regexes compiled at load). First matching tool rule
+wins (exact name or single trailing `*` glob), no match falls to
+`default_action` (deny unless set). Allow rules can constrain
+arguments by JSONPath-lite path (`$.a.b`, `$.a[0]`, `$.a[*]`) with
+`allow_regex`, `deny_regex`, `max_length`, and `required`. A
+denied call returns a tool result with `isError: true` and a
+plain-language reason naming the rule and argument path, never
+argument values, and never reaches upstream. `mode: audit` logs
+and traces every would-be denial and blocks nothing. Tools denied
+outright are hidden from `tools/list` (`output.filter_tool_list`,
+default true, enforce mode only). `output.redact` regexes replace
+matches in text content and `structuredContent` strings before
+the result reaches the client or the record store. SIGHUP reloads
+the policy; a failed reload keeps the old one.
+`toolgate policy check <file>` validates a policy without serving.
+Examples in `examples/policy.yaml` and `examples/policy.json`.
+Policy evaluation cost, measured 2026-12-29 on the test policy
+(3 tool rules, 3 argument rules): about 5.3 us per allow decision
+and 2.0 us per deny, raw output in
+`bench/results/2026-12-29-policy-bench.txt`. That is in-process
+evaluation only, not proxy overhead under load.
 The numbers below are targets, not results, except the overhead
 measurements in the next section.
 

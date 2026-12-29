@@ -2,6 +2,34 @@
 
 A log of design decisions for ToolGate. Newest first.
 
+## 2026-12-29: Policy engine lands, sanitizer wrap/strip/cap waits
+
+- Choice: `internal/policy` loads one YAML or JSON file (JSON is
+  valid YAML, so one strict decoder with unknown keys rejected
+  serves both; YAML is the pinned go.yaml.in/yaml/v3 v3.0.6).
+  First matching tool rule wins, default deny, audit mode blocks
+  nothing. Argument rules use JSONPath-lite with RE2 regexes
+  compiled at load; regex and length checks see strings as-is and
+  other JSON values as compact JSON, length in runes. Denied calls
+  return an `isError` tool result and are not recorded (they never
+  reached upstream); allowed and audit calls record
+  `policy_action`. Redaction runs on the upstream result before
+  the record store and before fault injection, so secrets never
+  reach disk and replay re-applies faults to redacted bytes;
+  configured fault payloads are not redacted. SIGHUP reload keeps
+  the old policy on any error.
+- Why: DESIGN.md fixed these semantics in Milestone 1; this slice
+  builds the policy half of Milestone 3. Redact-before-record
+  closes the gap the 2026-12-20 entry left open for responses.
+- Tradeoff accepted: the sanitizer wrap/strip/cap stage is not
+  built yet, so `output.max_bytes` and `output.sanitize` are
+  rejected as unknown keys rather than silently ignored. Request
+  arguments are recorded as sent, so record only traffic whose
+  requests are safe to store. Policy evaluation measured about
+  5.3 us/allow and 2.0 us/deny in-process
+  (`bench/results/2026-12-29-policy-bench.txt`); stage overhead
+  under load (`bench/overhead.sh --stages`) is still unbuilt.
+
 ## 2026-12-25: Overhead measured on stdio now, target run waits for HTTP
 
 - Choice: `bench/overhead.sh` drives the Go load generator in

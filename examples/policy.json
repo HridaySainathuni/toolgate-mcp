@@ -1,0 +1,1 @@
+{"default_action":"deny","mode":"audit","output":{"redact":[{"name":"aws-key","regex":"AKIA[0-9A-Z]{16}"}]},"tools":[{"action":"allow","arguments":[{"deny_regex":"(^|/)\\.\\.(/|$)","max_length":4096,"path":"$.path","required":true}],"name":"read_file"},{"action":"allow","name":"search_*"},{"action":"deny","name":"delete_*"}],"version":1}

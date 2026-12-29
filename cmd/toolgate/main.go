@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/HridaySainathuni/toolgate-mcp/internal/fault"
+	"github.com/HridaySainathuni/toolgate-mcp/internal/policy"
 	"github.com/HridaySainathuni/toolgate-mcp/internal/proxy"
 	"github.com/HridaySainathuni/toolgate-mcp/internal/store"
 )
@@ -41,6 +42,11 @@ func main() {
 	case "version":
 		fmt.Printf("toolgate (milestone 2 slice 1)\nMCP spec %s\nMCP Go SDK %s\nOpenTelemetry Go %s\n",
 			mcpSpecVersion, mcpSDKVersion, otelVersion)
+	case "policy":
+		if err := policyCmd(os.Args[2:]); err != nil {
+			logger.Error("policy failed", "error", err.Error())
+			os.Exit(1)
+		}
 	case "serve":
 		if err := serve(logger, os.Args[2:]); err != nil {
 			logger.Error("serve failed", "error", err.Error())
@@ -54,7 +60,8 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage:")
-	fmt.Fprintln(os.Stderr, "  toolgate serve [--record-db f.db | --replay-db f.db] [--run-id id] [--fault-config faults.json] -- <upstream command> [args...]")
+	fmt.Fprintln(os.Stderr, "  toolgate serve [--record-db f.db | --replay-db f.db] [--run-id id] [--fault-config faults.json] [--policy policy.yaml] -- <upstream command> [args...]")
+	fmt.Fprintln(os.Stderr, "  toolgate policy check <policy.yaml|policy.json>")
 	fmt.Fprintln(os.Stderr, "  toolgate serve --replay-db f.db   (no upstream; answers from the recording)")
 	fmt.Fprintln(os.Stderr, "  toolgate version")
 }
@@ -64,10 +71,10 @@ func usage() {
 // goes to stderr; stdout carries only MCP messages.
 func serve(logger *slog.Logger, args []string) error {
 	mode := proxy.Off
-	dbPath, runID, faultPath := "", "", ""
+	dbPath, runID, faultPath, policyPath := "", "", "", ""
 	for len(args) > 0 {
 		switch args[0] {
-		case "--record-db", "--replay-db", "--run-id", "--fault-config":
+		case "--record-db", "--replay-db", "--run-id", "--fault-config", "--policy":
 			if len(args) < 2 {
 				return fmt.Errorf("serve: %s needs a value", args[0])
 			}
@@ -80,6 +87,8 @@ func serve(logger *slog.Logger, args []string) error {
 				runID = args[1]
 			case "--fault-config":
 				faultPath = args[1]
+			case "--policy":
+				policyPath = args[1]
 			}
 			args = args[2:]
 		case "--":
@@ -98,6 +107,27 @@ flagsDone:
 			return err
 		}
 		logger.Info("toolgate fault injection on", "config", faultPath)
+	}
+	var pol *policy.Engine
+	if policyPath != "" {
+		var err error
+		pol, err = policy.Load(policyPath)
+		if err != nil {
+			return err
+		}
+		logger.Info("toolgate policy on", "config", policyPath, "summary", pol.Summary())
+		// SIGHUP reloads; a bad reload keeps the old policy.
+		hup := make(chan os.Signal, 1)
+		signal.Notify(hup, syscall.SIGHUP)
+		go func() {
+			for range hup {
+				if err := pol.Reload(); err != nil {
+					logger.Warn("toolgate policy reload failed, keeping old policy", "error", err.Error())
+				} else {
+					logger.Info("toolgate policy reloaded", "summary", pol.Summary())
+				}
+			}
+		}()
 	}
 	var st *store.Store
 	if mode != proxy.Off {
@@ -123,6 +153,8 @@ flagsDone:
 		p.Mode = mode
 		p.Store = st
 		p.Faults = faults
+		p.Policy = pol
+		p.Policy = pol
 		upstreamR, upstreamW := io.Pipe()
 		defer func() { _ = upstreamW.Close() }()
 		logger.Info("toolgate replaying", "db", dbPath)
@@ -154,6 +186,7 @@ flagsDone:
 	p.Mode = mode
 	p.Store = st
 	p.Faults = faults
+	p.Policy = pol
 	serveErr := p.Serve(ctx, os.Stdin, os.Stdout, upstreamIn, upstreamOut)
 
 	// Downstream is done or the upstream died: close the child's
@@ -168,5 +201,20 @@ flagsDone:
 		// Client closed cleanly but the upstream exited badly.
 		logger.Warn("upstream exited with error", "error", waitErr.Error())
 	}
+	return nil
+}
+
+// policyCmd implements `toolgate policy check <file>`: validate a
+// policy file and print its summary, exit nonzero on any error.
+func policyCmd(args []string) error {
+	if len(args) != 2 || args[0] != "check" {
+		usage()
+		return errors.New("policy: want `toolgate policy check <file>`")
+	}
+	eng, err := policy.Load(args[1])
+	if err != nil {
+		return err
+	}
+	fmt.Printf("policy ok: %s\n", eng.Summary())
 	return nil
 }

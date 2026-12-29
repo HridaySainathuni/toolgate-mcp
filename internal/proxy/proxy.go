@@ -18,6 +18,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/HridaySainathuni/toolgate-mcp/internal/fault"
+	"github.com/HridaySainathuni/toolgate-mcp/internal/policy"
 	"github.com/HridaySainathuni/toolgate-mcp/internal/store"
 )
 
@@ -70,6 +71,11 @@ type Proxy struct {
 	// the original upstream bytes plus the fault mode, so replay
 	// with the same config reproduces the fault.
 	Faults *fault.Injector
+	// Policy wires the policy stage. Nil is a pass-through. In
+	// enforce mode a denied tools/call never reaches upstream
+	// (or the record store); it returns a tool error. Audit mode
+	// logs and traces the decision and forwards everything.
+	Policy *policy.Engine
 }
 
 func New() *Proxy {
@@ -87,6 +93,8 @@ type pendingCall struct {
 	hash   string
 	start  time.Time
 	faults []fault.Decision
+	// policyAction is allow, audit, or "" (no policy stage).
+	policyAction string
 }
 
 type session struct {
@@ -172,6 +180,37 @@ func (s *session) pumpClient(ctx context.Context, in io.Reader) error {
 
 		if env.isRequest() {
 			_, span := s.startSpan(ctx, env)
+			policyAction := ""
+			if s.p.Policy != nil && env.Method == "tools/call" {
+				dec := s.p.Policy.Evaluate(env.toolName(), env.toolArguments())
+				attrs := []attribute.KeyValue{
+					attribute.String("toolgate.policy.action", dec.Action),
+					attribute.String("toolgate.policy.mode", dec.Mode),
+					attribute.String("toolgate.policy.rule", dec.MatchedRule),
+				}
+				if dec.ArgPath != "" {
+					attrs = append(attrs, attribute.String("toolgate.policy.argument_path", dec.ArgPath))
+				}
+				span.SetAttributes(attrs...)
+				if dec.WouldDeny {
+					s.p.Logger.Info("toolgate policy decision",
+						"tool", env.toolName(), "action", dec.Action,
+						"mode", dec.Mode, "rule", dec.MatchedRule,
+						"argument_path", dec.ArgPath, "reason", dec.Reason)
+				}
+				if dec.Action == policy.Deny {
+					span.SetAttributes(attribute.Bool("toolgate.tool.is_error", true))
+					span.End()
+					if werr := s.writeClient(policyDeniedResponse(env.ID, dec.Reason)); werr != nil {
+						return werr
+					}
+					continue
+				}
+				policyAction = dec.Action
+				if dec.Mode == policy.Audit && dec.WouldDeny {
+					policyAction = policy.Audit
+				}
+			}
 			hash := ""
 			if s.p.Mode != Off && s.p.Store != nil {
 				h, herr := store.HashRequest(env.Method, env.Params)
@@ -200,18 +239,20 @@ func (s *session) pumpClient(ctx context.Context, in io.Reader) error {
 				if err := s.p.Store.Record(ctx, store.Entry{
 					Direction: store.Request, Method: env.Method,
 					ToolName: env.toolName(), RequestHash: hash, Body: line,
+					PolicyAction: policyAction,
 				}); err != nil {
 					s.p.Logger.Warn("record request failed", "error", err.Error())
 				}
 			}
 			s.mu.Lock()
 			s.pending[idKey(env.ID)] = &pendingCall{
-				span:   span,
-				method: env.Method,
-				tool:   env.toolName(),
-				hash:   hash,
-				start:  time.Now(),
-				faults: decisions,
+				span:         span,
+				method:       env.Method,
+				tool:         env.toolName(),
+				hash:         hash,
+				start:        time.Now(),
+				faults:       decisions,
+				policyAction: policyAction,
 			}
 			s.mu.Unlock()
 			if err := s.writeUpstream(line); err != nil {
@@ -279,7 +320,13 @@ func (s *session) pumpUpstream(ctx context.Context, in io.Reader) error {
 
 		if env.isResponse() {
 			if pc := s.takePending(env.ID); pc != nil {
-				// Record the original upstream bytes plus the
+				if s.p.Policy != nil && pc.method == "tools/call" {
+					line = redactResult(line, s.p.Policy)
+				}
+				if s.p.Policy != nil && pc.method == "tools/list" {
+					line = filterToolList(line, s.p.Policy)
+				}
+				// Record the upstream bytes (post-redaction) plus the
 				// fault mode, before any fault rewrites them:
 				// replay shows what the agent never saw, and
 				// re-applying the same config reproduces it.
@@ -288,7 +335,8 @@ func (s *session) pumpUpstream(ctx context.Context, in io.Reader) error {
 					if err := s.p.Store.Record(ctx, store.Entry{
 						Direction: store.Response, Method: pc.method,
 						ToolName: pc.tool, RequestHash: pc.hash, Body: line,
-						Fault: faultModes(pc.faults), LatencyMS: &latency,
+						Fault: faultModes(pc.faults), PolicyAction: pc.policyAction,
+						LatencyMS: &latency,
 					}); err != nil {
 						s.p.Logger.Warn("record response failed", "error", err.Error())
 					}
@@ -409,6 +457,12 @@ func (s *session) replay(ctx context.Context, env *envelope, span trace.Span, ha
 		span.End()
 		return s.writeClient(errorResponse(env.ID, -32001,
 			"replay: recorded response for hash "+hash+" is malformed; upstream was not called"))
+	}
+	if s.p.Policy != nil && env.Method == "tools/call" {
+		out = redactResult(out, s.p.Policy)
+	}
+	if s.p.Policy != nil && env.Method == "tools/list" {
+		out = filterToolList(out, s.p.Policy)
 	}
 	span.SetAttributes(attribute.Bool("toolgate.replay.hit", true))
 	if len(decisions) > 0 {
