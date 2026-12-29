@@ -1,0 +1,17 @@
+# Policy evaluation benchmark, 2026-12-29
+# Command: go test ./internal/policy/ -run XXX -bench . -benchtime 200000x -count 3
+# Go: go version go1.27.5 linux/amd64
+# Policy: internal/policy/policy_test.go sampleYAML (3 tool rules, 3 argument rules, 1 redact rule)
+# Allow case: read_file with path/tags/opts arguments. Deny case: read_file path traversal.
+goos: linux
+goarch: amd64
+pkg: github.com/HridaySainathuni/toolgate-mcp/internal/policy
+cpu: AMD EPYC 9D25 126-Core Processor               
+BenchmarkEvaluate-4       	  200000	      5290 ns/op	    1194 B/op	      34 allocs/op
+BenchmarkEvaluate-4       	  200000	      5328 ns/op	    1195 B/op	      34 allocs/op
+BenchmarkEvaluate-4       	  200000	      5255 ns/op	    1193 B/op	      34 allocs/op
+BenchmarkEvaluateDeny-4   	  200000	      1990 ns/op	     604 B/op	      14 allocs/op
+BenchmarkEvaluateDeny-4   	  200000	      1987 ns/op	     605 B/op	      14 allocs/op
+BenchmarkEvaluateDeny-4   	  200000	      2016 ns/op	     604 B/op	      14 allocs/op
+PASS
+ok  	github.com/HridaySainathuni/toolgate-mcp/internal/policy	4.387s

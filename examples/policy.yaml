@@ -1,0 +1,21 @@
+version: 1
+mode: enforce
+default_action: deny
+tools:
+  - name: read_file
+    action: allow
+    arguments:
+      - path: $.path
+        required: true
+        deny_regex: '(^|/)\.\.(/|$)'
+        max_length: 4096
+  - name: "search_*"
+    action: allow
+  - name: delete_*
+    action: deny
+output:
+  filter_tool_list: true
+  redact:
+    - name: aws-key
+      regex: 'AKIA[0-9A-Z]{16}'
+      replacement: "[redacted:aws-key]"
